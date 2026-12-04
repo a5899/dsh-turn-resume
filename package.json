@@ -1,0 +1,35 @@
+{
+  "name": "dsh-turn-resume",
+  "version": "0.1.0",
+  "description": "DSH plugin: active interception + auto-resume for leaked tool calls, so a conversation no longer stalls when the model writes a tool call as text.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./detect.js": "./detect.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "interceptor.js",
+    "detect.js",
+    "detect_ascii.js",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node tools/turn-resume-selfcheck.mjs && node tools/turn-resume-interceptor-selfcheck.mjs && node tools/turn-resume-sim.mjs && node tools/turn-resume-wiring.mjs"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "cordis",
+    "agent-loop",
+    "tool-call",
+    "resume"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  }
+}
