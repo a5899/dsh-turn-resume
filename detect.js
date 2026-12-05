@@ -179,8 +179,10 @@ const NAMED_CALL_TAG = /<(invoke|parameter)\s+name=/gi
  * The true call carries its own closing tag. An explanation that merely quotes
  * `<parameter name="old_string">` opens a tag and stops, so a leaked call is
  * always "named tag ... tag closer" - the closer is `<…>` or a DSML pipe closer.
+ * The parameter closer is deliberately excluded: `<invoke name="x">…</parameter>`
+ * is exactly the half-rendered call this has to catch.
  */
-const NAMED_TAG_WITH_CLOSER = /<(invoke|parameter)\s+name="[\w-]+"[\s\S]{0,20000}?<\/(?:[a-z_]+|\|\|\s?(?:invoke|parameter|calls)\s?\|\|?)>/i
+const NAMED_TAG_WITH_CLOSER = /<(invoke|parameter)\s+name="[\w-]+"[\s\S]{0,20000}?<\/(?:invoke|calls|function_calls|\|\|\s?(?:invoke|calls)\s?\|\|)>/i
 /** A closing tag count that never appears in prose (`</DSML||calls>`). */
 const CLOSER_RUN = /<\/\|\|/g
 /** An opening `<invoke name="…">` that was never followed by its parameters. */
@@ -337,7 +339,11 @@ export function hasToolCall(message) {
  * that loses the channel often prints its call-fenced or not.
  */
 export function findMarker(raw) {
-  const text = canonicalPipes(stripFences(raw))
+  // Canonicalize the raw text, not the fence-stripped text: `canonicalPipes`
+  // returns a new string, and a needle searched in a *different* string only
+  // works by luck. The old `canonicalPipes(stripFences(raw))` silently missed
+  // `<invoke name=…>` fragments, because that text came from another string.
+  const text = canonicalPipes(raw)
   for (const rule of MARKERS) {
     let from = text.indexOf(rule.needle)
     while (from >= 0) {
