@@ -508,7 +508,12 @@ export function classifyAssistantText(message, options) {
   }
 
   if (!message || message.role !== 'assistant') return result
+  // A message that carries a real tool-call block already took the call path:
+  // whatever tag-looking text sits in its prose is the model quoting or
+  // discussing the syntax, never a call that failed to render. Judging it
+  // would turn every explanation of a leak into a false resume.
   if (hasToolCall(message)) {
+    result.text = textOf(message).trim()
     result.reason = 'already-tool-call'
     return result
   }
