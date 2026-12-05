@@ -14,7 +14,7 @@
  * offline tests can drive it directly.
  */
 
-import { classifyAssistantText, textOf } from './detect.js'
+import { classifyAssistantText, findMarker, textOf } from './detect.js'
 
 export const GUARD_SECTION = 'turn-resume/use-the-tool-call-channel'
 
@@ -45,24 +45,18 @@ const REMINDERS = {
   ].join('\n'),
 }
 
-const MARKER_FRAGMENTS = [
-  'antml:invoke',
-  'antml:parameter',
-  'invoke name=',
-  'function_calls',
-  'tool_calls":',
-  'tool_calls": [',
-]
-
 export function reminderText(kind) {
   return typeof kind === 'string' && Object.hasOwn(REMINDERS, kind) ? REMINDERS[kind] : ''
 }
 
+/**
+ * A text block that renders a tool call. The shared marker list already knows
+ * every spelling (full-width pipes, half-rendered tags, escaped brackets), so
+ * this layer must not keep a second, narrower list of its own.
+ * @returns the matched marker label, or null.
+ */
 function hasMarkerFragment(text) {
-  for (let i = 0; i < MARKER_FRAGMENTS.length; i += 1) {
-    if (text.indexOf(MARKER_FRAGMENTS[i]) >= 0) return MARKER_FRAGMENTS[i]
-  }
-  return null
+  return findMarker(text)
 }
 
 /**

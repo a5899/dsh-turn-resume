@@ -159,6 +159,121 @@ const FLUFF = [
   '没问题',
 ]
 
+/** Full-width pipes: some models emit the DSML markers in CJK punctuation. */
+const FULL_RUN = /[|｜\uFF5C]{2}/g
+
+/**
+ * Rewrite the line into the canonical spelling the marker list knows: full-width
+ * pipes become `||`, and HTML-escaped angle brackets become real ones. A single
+ * needle list then covers `DSML||`, `DSML | |` and `｜｜DSML｜｜`.
+ */
+function canonicalPipes(text) {
+  return text
+    .replace(FULL_RUN, '||')
+    .replace(/(&lt;)|(&gt;)/g, (m) => (m === '&lt;' ? '<' : '>'))
+}
+
+/** A tag that names a tool call: `<invoke name="…">` or `<parameter name="…">`. */
+const NAMED_CALL_TAG = /<(invoke|parameter)\s+name=/gi
+/**
+ * The true call carries its own closing tag. An explanation that merely quotes
+ * `<parameter name="old_string">` opens a tag and stops, so a leaked call is
+ * always "named tag ... tag closer" - the closer is `<…>` or a DSML pipe closer.
+ */
+const NAMED_TAG_WITH_CLOSER = /<(invoke|parameter)\s+name="[\w-]+"[\s\S]{0,20000}?<\/(?:[a-z_]+|\|\|\s?(?:invoke|parameter|calls)\s?\|\|?)>/i
+/** A closing tag count that never appears in prose (`</DSML||calls>`). */
+const CLOSER_RUN = /<\/\|\|/g
+/** An opening `<invoke name="…">` that was never followed by its parameters. */
+const BARE_INVOKE_TAG = /<invoke\s+name=\"[\w-]+\">(?![\s\S]*<parameter)/i
+/**
+ * A DSML marker with the call name on the same line (`DSML||invoke name=…`).
+ * This is the form a headless model glues onto its last sentence, so it counts
+ * wherever it appears, fences included.
+ */
+const NEWLINE_DSML = /DSML\|\|\s*(?:invoke|parameter|tool_calls|calls)\b/
+
+/**
+ * The DSML bar spelling: `| | DSML`, `||DSML`, `｜｜DSML｜｜`, any mixture.
+ * @returns the marker label, or null.
+ */
+function pipeForm(raw) {
+  const text = canonicalPipes(raw)
+  const tight = text.indexOf('DSML||') >= 0
+  if (tight) return 'dsml-tight'
+  if (text.indexOf('DSML | |') >= 0) return 'dsml-bar'
+  if (NEWLINE_DSML.test(text)) return 'dsml-bar'
+  return null
+}
+
+const OPENER_OR_CLOSER = [
+  ['`', '`'],
+  ['「', '」'],
+]
+
+/**
+ * Strip quoted spans before judging: prose that shows the syntax inside
+ * backticks or corner brackets is documentation, not a call the model tried to
+ * make. Lines whose quotes do not pair up are left whole on purpose - an
+ * unmatched backtick is how a fenced example renders, and the call itself
+ * should still be judged.
+ */
+function unquoted(text) {
+  let out = text
+  for (const [open, close] of OPENER_OR_CLOSER) {
+    if (open === close) {
+      const lines = out.split('\n')
+      const kept = []
+      for (const line of lines) {
+        const parts = line.split(open)
+        if (parts.length % 2 === 0) {
+          kept.push(line)
+          continue
+        }
+        for (let i = 0; i < parts.length; i += 1) kept.push(i % 2 === 1 ? '' : parts[i])
+      }
+      out = kept.join('\n')
+      continue
+    }
+    let cursor = 0
+    let result = ''
+    while (cursor < out.length) {
+      const start = out.indexOf(open, cursor)
+      if (start < 0) {
+        result += out.slice(cursor)
+        break
+      }
+      const end = out.indexOf(close, start + open.length)
+      if (end < 0) {
+        result += out.slice(cursor)
+        break
+      }
+      result += out.slice(cursor, start)
+      cursor = end + close.length
+    }
+    out = result
+  }
+  return out
+}
+
+/**
+ * A tool call rendered as text leaves a tag pair behind. A lone opening tag is
+ * not enough: messages regularly quote `<parameter name="old_string">` inside an
+ * explanation, and only a matching closer proves the call was really written.
+ */
+function looksHalfRendered(raw) {
+  const text = canonicalPipes(stripFences(unquoted(raw)))
+  if (NAMED_CALL_TAG.test(text)) {
+    if (NAMED_TAG_WITH_CLOSER.test(text)) return 'xml-tag-pair'
+    const closers = text.match(CLOSER_RUN)
+    if ((closers?.length ?? 0) >= 2) return 'xml-closer-run'
+    return null
+  }
+  // A call whose head rendered as a full opening tag but lost its parameters
+  // (`<invoke name="psh">` and nothing after it) is the same leak one step earlier.
+  if (BARE_INVOKE_TAG.test(text)) return 'xml-invoke-head'
+  return null
+}
+
 export const MARKERS = [
   { label: 'antml-invoke', needle: 'antml:invoke' },
   { label: 'antml-parameter', needle: 'antml:parameter' },
@@ -168,7 +283,6 @@ export const MARKERS = [
   { label: 'function_call-xml', needle: '<function_call>' },
   { label: 'tool_calls-xml', needle: '<tool_calls' },
   { label: 'invoke-name', needle: '<invoke name=' },
-  { label: 'parameter-name', needle: '<parameter name=' },
   { label: 'tool_use-xml', needle: '<tool_use' },
   { label: 'type-tool-call-json', needle: 'type":"tool_c' },
   { label: 'tool_calls-json', needle: 'tool_calls":' },
@@ -209,11 +323,38 @@ export function hasToolCall(message) {
   return content.some(block => block?.type === 'tool-call')
 }
 
-export function findMarker(text) {
+/**
+ * @param raw - one text block of an assistant message.
+ * @returns the marker label, or null when the text is prose.
+ *
+ * Passes, in order of proof:
+ *   1. the canonical text with fences and quoted spans removed - an explanation
+ *      that quotes the syntax there is documentation, not a call attempt;
+ *   2. the DSML bar spelling, which cannot occur in prose and is judged on the
+ *      raw text so quoting around a leaked call does not hide it;
+ *   3. the half-rendered tag pair check: an opening tag plus a matching closer.
+ * Code blocks are explanations for prose syntax but not for a call: a model
+ * that loses the channel often prints its call-fenced or not.
+ */
+export function findMarker(raw) {
+  const text = canonicalPipes(stripFences(raw))
   for (const rule of MARKERS) {
-    if (text.indexOf(rule.needle) >= 0) return rule.label
+    let from = text.indexOf(rule.needle)
+    while (from >= 0) {
+      // JSON needles carry their own quotes and the DSML bar cannot occur in
+      // prose, so either is proof by itself. An XML needle must still show a
+      // tag edge (`<function_calls` only proves itself when not `<function_call>`).
+      const strict = rule.needle.startsWith('<')
+      // A needle that already ends in `>` proves itself at the start of the
+      // text (`<function_call>`), where there is no preceding character.
+      const edge = from === 0 || text[from - 1] === '<' || text[from + rule.needle.length] === '>'
+      if (!strict || edge || rule.needle.includes('||')) return rule.label
+      from = text.indexOf(rule.needle, from + 1)
+    }
   }
-  return null
+  const quoted = pipeForm(raw)
+  if (quoted) return quoted
+  return looksHalfRendered(raw)
 }
 
 export function startsWithAny(text, index) {
@@ -369,19 +510,22 @@ export function classifyAssistantText(message, options) {
   const whole = textOf(message).trim()
   if (whole.length === 0) return result
 
-  const text = stripFences(whole)
-  if (text.length === 0) return result
-
-  result.text = text
-  result.question = isQuestion(text)
-
-  const marker = findMarker(text)
+  // Markers are checked against the raw text: a leaked tag is often the whole
+  // message, and a fenced block is exactly where a half-parsed call can hide.
+  const marker = findMarker(whole)
   if (marker) {
+    result.text = whole
     result.markers.push(marker)
     result.leaked = true
     result.reason = 'marker'
     return result
   }
+
+  const text = stripFences(whole)
+  if (text.length === 0) return result
+
+  result.text = text
+  result.question = isQuestion(text)
 
   const intent = intentIn(text)
   const claim = claimIn(text)
